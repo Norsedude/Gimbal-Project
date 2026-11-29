@@ -11,7 +11,14 @@ Target device: **MSPM0G3507** (Cortex-M0+, 32 MHz) · SDK **MSPM0-SDK 2.11.0.07*
 
 ## Status
 
-Bring-up completed on hardware **2026-11-23**. Demo is **Thursday, December 3**.
+Bring-up completed on hardware **2026-11-23**; stabilization, joystick and
+fault recovery re-verified **2026-11-24**. Demo is **Thursday, December 3**.
+
+> **2026-11-28: the original LaunchPad failed** (MSPM0 runs hot, XDS110 no
+> longer enumerates) after it was back-powered through an external wire while
+> USB was unplugged. Replacement boards are on order. The firmware on `main`
+> is the hardware-verified build and needs no changes for a new board - see
+> "Power sequencing" under Wiring.
 
 ### Verified on the LaunchPad
 
@@ -24,28 +31,32 @@ Bring-up completed on hardware **2026-11-23**. Demo is **Thursday, December 3**.
 | Joystick -> ADC -> offset | Stick deflection shifts the held angle in real time |
 | Servo driver + PWM | `servo` tracks as the exact negation of `angle` across the full range, clamps safely at the limits |
 | Counter-rotation direction | Tilt the base right, the arm goes left |
-| Servo scale | Measured and calibrated - see "Servo calibration" below |
+| Servo scale | Measured and calibrated to 500-2500 µs - see "Servo calibration" below |
+| Level hold | Platform stays level at ±30 deg base tilt; no end-stop buzzing at 60-80 deg |
+| Gyro bias calibration | `bias=0.10` measured at boot; angle holds within ±0.03 deg at rest |
+| Fault recovery | IMU SDA unplugged: platform freezes, heartbeat keeps blinking; replugged: re-initialises and stabilizes with no reset |
 | Task communication | Three length-1 queues; angle, offset and status all cross task boundaries through them |
 
 ### Still to do
 
+- Flash and re-wire the replacement LaunchPad (one component at a time)
 - Final mechanical assembly: IMU and pan-tilt base rigidly on one handle
 - Re-confirm counter-rotation direction **after** mounting (orientation can flip
   the sign; the fix is `invert_servo = true`)
-- Re-seat the servo horn at boot centre so travel is symmetric
 - Standalone boot with no debugger attached
 - Two-to-three minute reliability run
 - Logic analyzer capture of the I2C traffic
 - Slides
 
-### Known weakness
+### Fault recovery (verified on hardware)
 
-The I2C wait loops have no timeout. If a wire to the IMU comes loose mid-run,
-the sensor task blocks and the angle estimate freezes at exactly `0.00` (the
-driver's hold-last-good-sample fallback), while the heartbeat keeps blinking -
-so it *looks* alive. This was hit once during bring-up and cleared on restart.
-Bounded timeouts plus a visible telemetry error and automatic bus recovery are
-the planned fix.
+Every I2C wait is bounded (~2-4 ms), so a missing sensor makes a read fail
+instead of hanging. After a failure the driver clocks SCL nine times plus a
+STOP to free a stuck bus and resets I2C1. After 20 failed reads in a row the
+BMI160 driver re-runs its start-up sequence; if the sensor is still absent it
+skips the bus for ~250 ms between retries, so the highest-priority task cannot
+starve the heartbeat. A failed gyro read reports zero rotation, so the angle
+freezes instead of drifting.
 
 ---
 
@@ -108,6 +119,12 @@ the planned fix.
 | Joystick VRx | PA25 | PINCM55, analog | ADC0 channel 2 | pin 2 |
 | Telemetry TX | PA10 | PINCM21, func 2 | UART0 | to XDS110 |
 | Heartbeat LED | PB27 | PINCM58, GPIO | LED2 green, active HIGH | on-board |
+
+**Power sequencing.** Power up USB first, then connect the battery. Power
+down by disconnecting the battery first, then USB. Never move wires while
+anything is powered. The original LaunchPad was destroyed when it was
+back-powered through an external wire with USB unplugged - if the board ever
+lights up with USB disconnected, pull the battery immediately.
 
 **Two power domains, one ground.** The servo draws stall currents the
 LaunchPad's 3V3 regulator cannot supply, so it runs from the AA pack. The pack's
@@ -272,8 +289,11 @@ without shifting the zero position.
 ```
              span      µs/degree    travel at full command
 1000-2000 us  1000 us    5.56         ~45 deg   (under-corrects 2x)
- 600-2400 us  1800 us   10.00         ~81 deg   (correct in practice)
+ 500-2500 us  2000 us   11.11         ~90 deg   (used - verified level)
 ```
+
+The build uses **500-2500 µs**. Verified on hardware: the platform holds level
+at ±30 deg of base tilt, and the servo is silent at hard (60-80 deg) tilts.
 
 Centring on 1500 µs matters: an asymmetric range (say 500–2400) would move
 neutral to 1450 µs and tilt the platform at rest.
