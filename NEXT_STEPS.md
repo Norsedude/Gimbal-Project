@@ -8,7 +8,16 @@ Demo is **Thursday, December 3**.
 > gyroscope), angle tracking, servo response, counter-rotation direction, and
 > joystick control. The servo scale was measured and calibrated along the way
 > (a 90 deg IMU rotation moved the arm only 45 deg, so the pulse range was
-> widened from 1000-2000 us to 600-2400 us).
+> widened from 1000-2000 us to 500-2500 us).
+>
+> **2026-11-24:** level hold at ±30 deg, end stops, joystick (±30 deg offset),
+> gyro calibration and the unplug-the-IMU recovery test all passed.
+>
+> **2026-11-28:** the LaunchPad was destroyed by back-powering while USB was
+> unplugged. On the replacement: plug in the bare board, confirm it stays cool
+> and enumerates, flash `gimbal`, then add BMI160 -> servo + battery ->
+> joystick one at a time. Power up USB first, battery second; power down in
+> reverse.
 >
 > **What remains is mostly mechanical, plus the demo deliverables:**
 > Step 2 (assembly), then Tests 7-8 (standalone boot, reliability), then
