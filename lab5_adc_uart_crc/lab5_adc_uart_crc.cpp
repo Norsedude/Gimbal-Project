@@ -562,13 +562,38 @@ QueueHandle_t batch_queue = nullptr;
 // Sensor board: tasks
 // =============================================================================
 
-// TODO(lab, role 4): Every few ms (vTaskDelay()), compare the serial driver's
-// receive_cursor() with the last position you read. When
-// sample_request_command arrives, xSemaphoreGive(sample_request). This task
-// only reads from the serial driver.
+/// How often request_task checks the receive buffer for new bytes.
+constexpr std::uint32_t request_poll_ms = 5;
+
+// Watches the UART for sample_request_command and signals sampler_task. This
+// task only reads from the serial driver; transmit_task owns writing.
+//
+// The receive cursor is the position the ISR will write next, so new bytes
+// are everything between the position last read and the current cursor,
+// modulo the buffer length. Each new byte is examined rather than just the
+// newest, so a request is never missed when two bytes land between polls.
 void request_task(void*)
 {
+  auto* const serial = sensor_serial;
+  auto const buffer = serial->receive_buffer();
+  auto const buffer_size = buffer.size();
+  auto last_cursor = serial->receive_cursor();
+
   while (true) {
+    auto const cursor = serial->receive_cursor();
+    auto pending = (cursor + buffer_size - last_cursor) % buffer_size;
+
+    while (pending > 0) {
+      auto const byte = buffer[last_cursor];
+      last_cursor = (last_cursor + 1) % buffer_size;
+      pending--;
+
+      if (byte == sample_request_command) {
+        xSemaphoreGive(sample_request);
+      }
+    }
+
+    vTaskDelay(pdMS_TO_TICKS(request_poll_ms));
   }
 }
 
@@ -713,7 +738,21 @@ constexpr std::uint32_t task_stack_words = 512;
 StaticTask_t display_task_tcb;
 StackType_t display_task_stack[task_stack_words];
 
-// TODO(lab, role 4): Add a stack and TCB for each of the three sensor tasks.
+// Sensor board: three tasks, each with its own stack and TCB.
+StaticTask_t request_task_tcb;
+StackType_t request_task_stack[task_stack_words];
+StaticTask_t sampler_task_tcb;
+StackType_t sampler_task_stack[task_stack_words];
+StaticTask_t transmit_task_tcb;
+StackType_t transmit_task_stack[task_stack_words];
+
+// Storage for the sensor board's synchronisation primitives. Both are
+// statically allocated, so the build cannot fail to start for want of heap.
+StaticSemaphore_t sample_request_storage;
+StaticQueue_t batch_queue_storage;
+// Depth 1: the queue carries one whole batch, and a newer batch is only ever
+// produced in response to a fresh request.
+std::uint8_t batch_queue_storage_area[sizeof(temperature_batch)];
 
 // This lab uses two boards playing different roles. Both roles live in this
 // one file, and `this_device` below picks which tasks main() creates.
@@ -739,12 +778,46 @@ int main()
   std::printf("Hello, World\n");
 
   if constexpr (this_device == device_role::sensor) {
-    // TODO(lab, role 4): Before the scheduler starts:
-    //   1. Create sample_request and batch_queue.
-    //   2. Create request_task, sampler_task, and transmit_task with
-    //      xTaskCreateStatic().
-    // request_task and transmit_task share one serial_driver. main()'s stack
-    // is reused once the scheduler starts, so don't make it a local here.
+    // Static, not a local: once vTaskStartScheduler() runs, the stack main()
+    // was using is handed out to tasks, so anything the tasks keep
+    // referencing has to outlive this frame. request_task reads from this
+    // driver and transmit_task writes to it.
+    static serial_driver shared_serial;
+    sensor_serial = &shared_serial;
+
+    sample_request = xSemaphoreCreateBinaryStatic(&sample_request_storage);
+    batch_queue = xQueueCreateStatic(1,
+                                     sizeof(temperature_batch),
+                                     batch_queue_storage_area,
+                                     &batch_queue_storage);
+
+    if (sample_request == nullptr || batch_queue == nullptr) {
+      std::printf("semaphore or queue creation FAILED\n");
+      while (true) {
+      }
+    }
+
+    xTaskCreateStatic(request_task,
+                      "request_task",
+                      task_stack_words,
+                      nullptr,
+                      tskIDLE_PRIORITY + 1,
+                      request_task_stack,
+                      &request_task_tcb);
+    xTaskCreateStatic(sampler_task,
+                      "sampler_task",
+                      task_stack_words,
+                      nullptr,
+                      tskIDLE_PRIORITY + 1,
+                      sampler_task_stack,
+                      &sampler_task_tcb);
+    xTaskCreateStatic(transmit_task,
+                      "transmit_task",
+                      task_stack_words,
+                      nullptr,
+                      tskIDLE_PRIORITY + 1,
+                      transmit_task_stack,
+                      &transmit_task_tcb);
   } else {
     xTaskCreateStatic(display_task,
                       "display_task",
