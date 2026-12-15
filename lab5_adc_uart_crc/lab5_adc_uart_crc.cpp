@@ -572,12 +572,34 @@ constexpr std::uint32_t request_poll_ms = 5;
 // are everything between the position last read and the current cursor,
 // modulo the buffer length. Each new byte is examined rather than just the
 // newest, so a request is never missed when two bytes land between polls.
+// --- Bench demo trigger (NOT part of the lab specification) ----------------
+// On the real two-board setup the display board sends sample_request_command,
+// so the sensor board needs no button. With only one board there is nothing
+// to send it, and both sampler_task and transmit_task would block forever -
+// the UART driver would never transmit a byte and there would be nothing to
+// show. S2 gives the same semaphore locally so a single board can be
+// exercised on the bench. Remove it once a display board is available.
+//
+// S2 is PB21, IOMUX slot 49, idle HIGH through its internal pull-up, so a
+// press reads LOW. Slot and resistor match the values proven in lab 1.
+constexpr unsigned demo_button_pin = 21;
+constexpr unsigned demo_button_pincm = 49;
+/// S2 bounces for 1-5 ms, so ignore further presses for a while after one.
+constexpr std::uint32_t demo_button_debounce_ms = 250;
+
 void request_task(void*)
 {
   auto* const serial = sensor_serial;
   auto const buffer = serial->receive_buffer();
   auto const buffer_size = buffer.size();
   auto last_cursor = serial->receive_cursor();
+
+  mspm0::input_pin demo_button(mspm0::gpiob,
+                               demo_button_pin,
+                               demo_button_pincm,
+                               lab1::pin_resistor::pull_up);
+  bool button_was_down = false;
+  TickType_t last_press_tick = 0;
 
   while (true) {
     auto const cursor = serial->receive_cursor();
@@ -592,6 +614,17 @@ void request_task(void*)
         xSemaphoreGive(sample_request);
       }
     }
+
+    // Trigger on the press edge only, so holding S2 down does not queue a
+    // request every poll.
+    auto const button_down = !demo_button.level();
+    auto const now = xTaskGetTickCount();
+    if (button_down && !button_was_down &&
+        (now - last_press_tick) >= pdMS_TO_TICKS(demo_button_debounce_ms)) {
+      xSemaphoreGive(sample_request);
+      last_press_tick = now;
+    }
+    button_was_down = button_down;
 
     vTaskDelay(pdMS_TO_TICKS(request_poll_ms));
   }
