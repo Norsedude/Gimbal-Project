@@ -2,9 +2,10 @@
 
 Code: [`lab5_adc_uart_crc.cpp`](lab5_adc_uart_crc.cpp).
 
-**Status:** builds clean (CCS 2100, TI Arm Clang 5.1.1.LTS, 0 errors). It
-**hasn't been run on hardware yet.** Everything below is checked against the
-code only.
+**Status:** builds clean (CCS 2100, TI Arm Clang 5.1.1.LTS, 0 errors) and was
+**run on one LP-MSPM0G3507 on 2026-12-15** with a PA8 -> PA9 loopback jumper.
+That bench test found two bugs, fixed on 2026-12-15 (see "Fixes found on
+hardware" below). The results below are from the fixed build.
 
 Commit hashes marked "old repo" are in the team's earlier course repository
 (`chafaa123/CMPE146-2026`). That code was brought into this repository when
@@ -45,21 +46,47 @@ Rubric: UART transmit (10) and UART receive (15).
   Moved the wake-up to `ADC0_IRQHandler` on `DL_ADC12_IIDX_DMA_DONE`, as the
   README specifies.
 
-## How to check the UART driver on one board
+## Hardware test (2026-12-15, one board, PA8 -> PA9 loopback)
 
-This hasn't been done yet.
+| Check | Result |
+|---|---|
+| S2 / UART request -> `sampler_task` | Works: one batch per request |
+| ADC + DMA, 64 samples | Works: samples read 21.5-22.4 degC. Sample 0 of each batch reads high (386.3 degC), an apparent first-conversion settling issue that is not fixed |
+| Hardware vs software CRC-32 | Match after fix 2 below: ~114 vs ~1250 timer ticks |
+| UART transmit | Works |
+| UART receive | Works after fix 1 below: a 132-byte packet loops back into the circular buffer |
+
+How to repeat it:
 
 1. Build with `this_device = device_role::sensor` and flash it, with the
    debugger attached (`printf` uses semihosting).
-2. Put a jumper from BoosterPack pin 4 (PA8, TX) to pin 3 (PA9, RX).
-3. Press S2. The CIO console should print one CRC benchmark line.
-4. `serial_driver::m_head` should go up by exactly 132 for each press (128
-   payload bytes + 4 CRC bytes), modulo 256. That shows the driver both sends
-   and receives.
+2. Jumper PA8 (TX, BoosterPack J1 pin 4) to PA9 (RX). On the LP-MSPM0G3507,
+   J1 pin 3 carries PB23 by default; PA9 only reaches it through jumper J14.
+3. Press S2. The CIO console prints one CRC benchmark line, with matching
+   hardware and software CRCs.
+4. `serial_driver::m_head` goes up by 132 per batch (128 payload bytes + 4
+   CRC bytes), modulo 256.
 
 With the loopback, `request_task` sees its own transmitted bytes. A sample of
-exactly 16.5 °C (165 tenths, one byte of which is `0xA5`) can start an extra
+exactly 16.5 degC (165 tenths, one byte of which is `0xA5`) can start an extra
 batch. That's harmless.
+
+## Fixes found on hardware (2026-12-15)
+
+Both bugs were in the code as committed in November and only showed up when
+it first ran on a board. They were fixed on 2026-12-15, after the lab
+deadline, so the fixed behavior is not what was originally submitted.
+
+1. **UART receive (role 2, mine):** PA9's IOMUX entry never set `INENA`
+   (PINCM bit 18), so the pin's input buffer stayed off and the driver could
+   transmit but never receive. Fixed by adding `input_enable` to PA9's pin
+   mux value.
+2. **Hardware CRC (role 3, chafaa's code):** the constructor enabled power and
+   then asserted the peripheral reset, which also clears PWREN. The
+   accelerator stayed unpowered, `CRCOUT` read 0, and every checksum came out
+   0xFFFFFFFF, so `transmit_task` dropped every packet as a CRC mismatch.
+   Fixed by resetting first, then powering on. This changes a teammate's
+   role; it was done only so the chain could be tested.
 
 ---
 
