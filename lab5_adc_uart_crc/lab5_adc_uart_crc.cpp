@@ -173,6 +173,7 @@ constexpr std::uintptr_t iomux_base = 0x4042'8000;
 
 constexpr std::uint32_t power_on_value = (0x26u << 24) | (1u << 0);  // KEY | ENABLE
 constexpr std::uint32_t peripheral_connected = 1u << 7;
+constexpr std::uint32_t input_enable = 1u << 18; // IOMUX PINCM.INENA
 constexpr std::uint32_t uart1_pin_function = 2;  // IOMUX function value for UART1 TX/RX
 constexpr unsigned pa8_pincm = 19;
 constexpr unsigned pa9_pincm = 20;
@@ -259,7 +260,8 @@ private:
 
     // Route PA8/PA9 to UART1.
     pin_mux(pa8_pincm) = uart1_pin_function | peripheral_connected;
-    pin_mux(pa9_pincm) = uart1_pin_function | peripheral_connected;
+    pin_mux(pa9_pincm) = uart1_pin_function | peripheral_connected |
+                          input_enable; // RX needs its input buffer on
 
     uart1_reg(uart_reg::clksel) = 1u << 3;  // BUSCLK_SEL
 
@@ -445,17 +447,20 @@ class crc32_hardware final : public lab6::crc32
 public:
   crc32_hardware()
   {
+    // Reset first, then power on: asserting the peripheral reset also
+    // clears PWREN, so the original power-then-reset order left the
+    // accelerator unpowered and CRCOUT read 0 (checksum 0xFFFFFFFF).
+    CRC->GPRCM.RSTCTL =
+      CRC_RSTCTL_KEY_UNLOCK_W |
+      CRC_RSTCTL_RESETSTKYCLR_CLR |
+      CRC_RSTCTL_RESETASSERT_ASSERT;
+
     CRC->GPRCM.PWREN =
       CRC_PWREN_KEY_UNLOCK_W | CRC_PWREN_ENABLE_ENABLE;
 
     for (int i = 0; i < 16; ++i) {
       __asm__ volatile("nop");
     }
-
-    CRC->GPRCM.RSTCTL =
-      CRC_RSTCTL_KEY_UNLOCK_W |
-      CRC_RSTCTL_RESETSTKYCLR_CLR |
-      CRC_RSTCTL_RESETASSERT_ASSERT;
 
     CRC->CRCCTRL =
       CRC_CRCCTRL_POLYSIZE_CRC32 |
